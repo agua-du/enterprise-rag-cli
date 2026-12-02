@@ -17,7 +17,7 @@ from enterprise_rag_cli.application.benchmark_report import (
 from enterprise_rag_cli.application.retrieval_benchmark import (
     run_retrieval_benchmark,
 )
-
+from enterprise_rag_cli.commands.chat import Retriever
 
 app = typer.Typer(help="运行评测并分析结果", no_args_is_help=True)
 
@@ -42,17 +42,24 @@ def run(
         Path("benchmark/suites/smoke-5k"), "--suite",
         exists=True, file_okay=False,
     ),
-    output: Path = typer.Option("reports/benchmark/baseline-k5", "--output", help="本次运行的保存目录"),
+    output: Path = typer.Option(
+        Path("reports/benchmark/baseline-k5"), "--output",
+        help="本次运行的保存目录",
+    ),
     top_k: int = typer.Option(5, "--top-k", min=1, max=20),
+    retriever: Retriever = typer.Option(Retriever.dense, "--retriever"),
 ) -> None:
     """批量回答固定评测集中的问题。"""
     with console.status("正在运行评测问题并保存证据…"):
-        manifest = run_benchmark(get_settings(), suite, output, top_k)
+        manifest = run_benchmark(
+            get_settings(), suite, output, top_k, retriever.value,
+        )
     console.print(f"问题数：{manifest['question_count']}")
     console.print(f"调用失败：{manifest['errors']}")
     console.print(f"结果目录：{output}")
     if manifest["errors"]:
         raise typer.Exit(code=1)
+
 
 @app.command("report")
 def report(run_dir: Path = typer.Argument(..., exists=True, file_okay=False)):

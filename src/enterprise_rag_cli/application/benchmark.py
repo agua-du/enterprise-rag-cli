@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any,Literal
 from time import perf_counter
 
 from enterprise_rag_cli.config import Settings
@@ -11,9 +11,12 @@ from enterprise_rag_cli.infrastructure.benchmark import iter_jsonl
 from enterprise_rag_cli.infrastructure.documents import file_sha256
 from enterprise_rag_cli.infrastructure.vector_store import (
     collect_index_document_ids,
+    create_milvus_client,
+    require_hybrid_collection,
 )
 from enterprise_rag_cli.application.rag import answer_question
 from enterprise_rag_cli.domain.models import RetrievalResult
+from enterprise_rag_cli.application.hybrid_indexing import read_index_manifest
 
 # 把数据写入文件中，保存为 json
 def write_json(path: Path, value: Any) -> None:
@@ -117,7 +120,20 @@ def run_benchmark(
     suite_dir: Path,
     output_dir: Path,
     top_k: int,
+    retriever: Literal["dense", "hybrid"] = "dense",
 ) -> dict:
+    if retriever not in {"dense", "hybrid"}:
+        raise ValueError("retriever 只能是 dense 或 hybrid")
+    if not 1 <= top_k <= 20:
+        raise ValueError("top_k 需要在 1 到 20 之间")
+    if settings.hnsw_ef_search < top_k:
+        raise ValueError("HNSW ef 不能小于 top_k")
+    if retriever == "hybrid":
+        if min(settings.hybrid_dense_candidates, settings.hybrid_lexical_candidates) < top_k:
+            raise ValueError("每路候选数量不能小于最终 top_k")
+        if settings.hnsw_ef_search < settings.hybrid_dense_candidates:
+            raise ValueError("HNSW ef 不能小于向量候选数量")
+
     # 获取过滤后的question.jsonl中问题
     suite = json.loads((suite_dir / "suite.json").read_text(encoding="utf-8"))
     questions_path = suite_dir / "questions.jsonl"
@@ -127,10 +143,16 @@ def run_benchmark(
     if len(questions) != suite["question_count"]:
         raise ValueError("问题数量与评测集记录不一致")
 
-    # 复制 Pydantic 配置对象,使用准备评测集时记录的Collection。
-    run_settings = settings.model_copy(
-        update={"milvus_collection": suite["collection"]},
-    )
+    # 两组问答都固定在评测集记录的同一个实体集合。
+    run_settings = settings.model_copy(update={"milvus_collection": suite["collection"]})
+    index_record = read_index_manifest(run_settings, suite["collection"])
+    if retriever == "hybrid":
+        client = create_milvus_client(run_settings)
+        try:
+            require_hybrid_collection(client, suite["collection"])
+        finally:
+            client.close()
+
     # 创建输出目录
     output_dir.mkdir(parents=True, exist_ok=False)
     # 拷贝一份questions.jsonl
@@ -143,9 +165,19 @@ def run_benchmark(
         "generation_model": settings.generation_model,
         "chunk_policies": suite.get("chunk_policies"),
         "code_sha256": code_sha256(),
+        "hnsw_ef_search": settings.hnsw_ef_search,
+        "retrieval_config": {
+            "mode": retriever,
+            "dense_candidates": settings.hybrid_dense_candidates if retriever == "hybrid" else top_k,
+            "lexical_candidates": settings.hybrid_lexical_candidates if retriever == "hybrid" else 0,
+            "rrf_k": settings.rrf_k if retriever == "hybrid" else None,
+        },
+        "index_config": {
+            "embedding": index_record["embedding"],
+            "lexical_analyzer": index_record.get("lexical_analyzer"),
+        },
         "completed": False,
         "errors": 0,
-        "hnsw_ef_search": settings.hnsw_ef_search,
     }
     # manifest写入run.json
     write_json(output_dir / "run.json", manifest)
@@ -157,33 +189,22 @@ def run_benchmark(
         for question in questions:
             # 开始时间，用来计算运行时间
             started = perf_counter()
-            answer_row = {
-                "question_id": question["question_id"],
-                "answer": "",
-                "document_ids": [],
-            }
+            answer_row = {"question_id": question["question_id"], "answer": "", "document_ids": []}
             trace = {
-                "question_id": question["question_id"],
-                "status": "ok",
-                "evidence": [],
-                "retrieval": None,
-                "error": None,
+                "question_id": question["question_id"], "status": "ok",
+                "evidence": [], "retrieval": None, "error": None,
             }
             try:
                 # 回答问题
                 result = answer_question(
-                    question=question["question"],
-                    settings=run_settings,
-                    top_k=top_k,
+                    question["question"], run_settings, top_k, retriever,
                 )
                 answer_row["answer"] = result.answer
                 # dict.fromkeys 按顺序去重
                 answer_row["document_ids"] = list(dict.fromkeys(
                     item.source_id for item in result.evidence
                 ))
-                trace["evidence"] = [
-                    item.model_dump(mode="json") for item in result.evidence
-                ]
+                trace["evidence"] = [item.model_dump(mode="json") for item in result.evidence]
                 trace["retrieval"] = retrieval_metrics(
                     question["expected_doc_ids"], result.evidence,
                 )
@@ -191,7 +212,6 @@ def run_benchmark(
                 trace["status"] = "error"
                 trace["error"] = f"{type(error).__name__}: {error}"
                 manifest["errors"] += 1
-
             trace["latency_seconds"] = round(perf_counter() - started, 3)
             # 写入文件并刷新文件缓冲区
             answers.write(json.dumps(answer_row, ensure_ascii=False) + "\n")

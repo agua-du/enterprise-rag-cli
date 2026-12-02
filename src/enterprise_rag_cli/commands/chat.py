@@ -1,58 +1,46 @@
 from __future__ import annotations
 
+from enum import Enum
+
 import typer
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from enterprise_rag_cli.application.rag import answer_question
 from enterprise_rag_cli.config import get_settings
 from enterprise_rag_cli.presentation import console
 
 
+class Retriever(str, Enum):
+    dense = "dense"
+    hybrid = "hybrid"
+
+
 def chat(
     question: str = typer.Argument(..., help="要询问的问题"),
-    top_k: int | None = typer.Option(
-        None,
-        "--top-k",
-        min=1,
-        max=20,
-        help="返回的检索结果数量",
+    top_k: int | None = typer.Option(None, "--top-k", min=1, max=20),
+    retriever: Retriever | None = typer.Option(
+        None, "--retriever", help="dense 为向量检索，hybrid 为混合检索",
     ),
 ) -> None:
     """根据当前文档库回答一个问题。"""
-
     settings = get_settings()
-    actual_top_k = top_k or settings.default_top_k
-
+    mode = settings.retrieval_mode if retriever is None else retriever.value
+    actual_top_k = settings.default_top_k if top_k is None else top_k
     with console.status("正在检索文档并生成答案…"):
-        result = answer_question(
-            question=question,
-            settings=settings,
-            top_k=actual_top_k,
-        )
+        result = answer_question(question, settings, actual_top_k, mode)
 
-    console.print(
-        Panel(
-            Markdown(result.answer),
-            title="回答",
-            border_style="green",
-        )
-    )
-
+    console.print(Panel(Markdown(result.answer), title="回答", border_style="green"))
+    score_label = "RRF 分数" if mode == "hybrid" else "相似度"
     table = Table(title="检索来源")
-    table.add_column("编号", justify="right")
-    table.add_column("相似度", justify="right")
-    table.add_column("文档来源")
-    table.add_column("内容预览")
-
+    for name in ("编号", score_label, "文档来源", "内容预览"):
+        table.add_column(name)
     for item in result.evidence:
-        preview = " ".join(item.text.split())[:120]
         table.add_row(
-            str(item.rank),
-            f"{item.score:.4f}",
-            f"{item.source_type}/{item.source_id}",
-            preview,
+            str(item.rank), f"{item.score:.6f}",
+            Text(f"{item.source_type}/{item.source_id}"),
+            Text(" ".join(item.text.split())[:120]),
         )
-
     console.print(table)

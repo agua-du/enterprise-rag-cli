@@ -57,18 +57,27 @@ class Settings(BaseSettings):
     milvus_write_batch_size: int = Field(default=500, ge=1)
 
     # 生成答案的模型
-    generation_model: str = "qwen3.8-flash"
+    generation_model: str = "qwen4-max"
     # 默认Milvus召回最大数量
     default_top_k: int = Field(default=5, ge=1, le=20)
 
     #裁判模型
-    judge_model: str = "qwen3.8-flash"
+    judge_model: str = "qwen4-max"
 
     # 文档切分策略配置文件路径
     chunk_policies_path: Path = Path("config/chunk-policies.json")
 
     # ef
     hnsw_ef_search: int = Field(default=64, ge=1, le=32768)
+
+    #BM25
+    lexical_analyzer: Literal["standard", "chinese"] = "standard"
+    hybrid_dense_candidates: int = Field(default=20, ge=1, le=20)
+    hybrid_lexical_candidates: int = Field(default=20, ge=1, le=20)
+    rrf_k: int = Field(default=60, ge=1, le=16383)
+
+    # 回答方式
+    retrieval_mode: Literal["dense", "hybrid"] = "hybrid"
     
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from pymilvus import DataType, MilvusClient
+from pymilvus import DataType, MilvusClient,Function, FunctionType,AnnSearchRequest, RRFRanker
+
 
 from enterprise_rag_cli.config import Settings
 from enterprise_rag_cli.domain.models import Chunk,RetrievalResult
@@ -70,6 +71,9 @@ def create_chunk_collection(
         field_name="text",
         datatype=DataType.VARCHAR,
         max_length=8192,
+        # 让正文参与 BM25 处理
+        enable_analyzer=True,
+        analyzer_params={"type": settings.lexical_analyzer},
     )
     # 存储向量，dim 是维度
     schema.add_field(
@@ -77,9 +81,19 @@ def create_chunk_collection(
         datatype=DataType.FLOAT_VECTOR,
         dim=settings.embedding_dimensions,
     )
+    # 存储稀疏向量，供 BM25 检索使用
+    schema.add_field("sparse_vector", DataType.SPARSE_FLOAT_VECTOR)
+    # BM25 检索函数
+    schema.add_function(Function(
+        name="chunk_bm25",
+        input_field_names=["text"],
+        output_field_names=["sparse_vector"],
+        function_type=FunctionType.BM25,
+    ))
 
-    index_params = client.prepare_index_params()
-    index_params.add_index(
+    indexes = client.prepare_index_params()
+    # Milvus 8.0.0 之后，向量索引和稀疏向量索引都需要单独创建。
+    indexes.add_index(
         field_name="vector",
         # 使用HNSW索引，这里不过多解释，官方解释已经很清晰( https://milvus.io/docs/hnsw.md )
         index_type="HNSW",
@@ -89,11 +103,22 @@ def create_chunk_collection(
         # efConstruction是HNSW 建立索引时搜索候选邻居的范围
         params={"M": 16, "efConstruction": 200},
     )
+    # BM25 检索索引
+    indexes.add_index(
+        field_name="sparse_vector",
+        index_type="SPARSE_INVERTED_INDEX",
+        metric_type="BM25",
+        params={
+            "inverted_index_algo": "DAAT_MAXSCORE",
+            "bm25_k1": 1.2,
+            "bm25_b": 0.75,
+        },
+    )
     # 创建集合
     client.create_collection(
         collection_name=collection_name,
         schema=schema,
-        index_params=index_params,
+        index_params=indexes,
         # 一致性级别：Bounded 表示有界陈旧一致性，允许一定程度的数据可见性延迟
         consistency_level="Bounded",
     )
@@ -205,3 +230,79 @@ def collect_index_document_ids(settings: Settings) -> tuple[str, set[str]]:
         return collection, document_ids
     finally:
         client.close()
+
+
+CHUNK_FIELDS = [
+    "chunk_id", "document_id", "source_type", "source_id", "position", "text",
+]
+
+
+def resolve_collection(client: MilvusClient, name: str) -> str:
+    """把查询入口解析为本次使用的实体集合。"""
+    if name in client.list_aliases()["aliases"]:
+        return client.describe_alias(alias=name)["collection_name"]
+    if client.has_collection(collection_name=name):
+        return name
+    raise ValueError(f"找不到集合或别名：{name}")
+
+# 查询实际片段数量
+def count_chunks(client: MilvusClient, collection: str) -> int:
+    rows = client.query(
+        collection_name=collection, filter="", output_fields=["count(*)"],
+        consistency_level="Strong",
+    )
+    return int(rows[0]["count(*)"])
+
+# 用于检查目标集合是否包含两路检索需要的字段
+def require_hybrid_collection(client: MilvusClient, collection: str) -> None:
+    fields = {
+        field["name"]
+        for field in client.describe_collection(collection_name=collection)["fields"]
+    }
+    if not {"text", "vector", "sparse_vector"} <= fields:
+        raise ValueError("集合缺少混合检索字段，请先执行 rag index hybrid-build")
+
+# BM25 + 向量检索
+def search_hybrid_chunks(
+    client: MilvusClient,
+    collection: str,
+    question: str,
+    query_vector: list[float],
+    top_k: int,
+    settings: Settings,
+) -> list[RetrievalResult]:
+    requests = [
+        AnnSearchRequest(
+            data=[query_vector],
+            anns_field="vector",
+            param={"metric_type": "COSINE", "params": {"ef": settings.hnsw_ef_search}},
+            limit=settings.hybrid_dense_candidates,
+        ),
+        AnnSearchRequest(
+            data=[question],
+            anns_field="sparse_vector",
+            param={"metric_type": "BM25", "params": {"drop_ratio_search": 0.0}},
+            limit=settings.hybrid_lexical_candidates,
+        ),
+    ]
+    result = client.hybrid_search(
+        collection_name=collection,
+        reqs=requests,
+        ranker=RRFRanker(k=settings.rrf_k),
+        limit=top_k,
+        output_fields=CHUNK_FIELDS,
+        consistency_level="Strong",
+    )
+    return [
+        RetrievalResult(
+            rank=rank,
+            score=float(hit["distance"]),
+            chunk_id=str(hit["chunk_id"]),
+            document_id=str(hit["entity"]["document_id"]),
+            source_type=str(hit["entity"]["source_type"]),
+            source_id=str(hit["entity"]["source_id"]),
+            position=int(hit["entity"]["position"]),
+            text=str(hit["entity"]["text"]),
+        )
+        for rank, hit in enumerate(result[0], start=1)
+    ]

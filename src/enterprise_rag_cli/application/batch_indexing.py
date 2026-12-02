@@ -70,6 +70,9 @@ def _load_manifest(settings: Settings, run_id: str) -> dict:
         "dimensions": settings.embedding_dimensions,
     }:
         raise ValueError("当前 Embedding 配置与索引任务不一致")
+    analyzer = manifest.get("lexical_analyzer")
+    if analyzer is not None and analyzer != settings.lexical_analyzer:
+        raise ValueError("当前分词配置与索引任务不一致")
     return manifest
 
 # 生成 manifest 文件
@@ -153,6 +156,7 @@ def prepare_full_index(
     manifest["chunk_policies"] = {
         source: policy.model_dump() for source, policy in policies.items()
     }
+    manifest["lexical_analyzer"] = settings.lexical_analyzer
     _save_manifest(settings, run_id, manifest)
 
     return FullIndexRun(

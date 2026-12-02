@@ -12,6 +12,7 @@ from enterprise_rag_cli.application.batch_indexing import (
     refresh_batch_status,
     submit_batch_shards,
 )
+from enterprise_rag_cli.application.hybrid_indexing import build_hybrid_index
 
 
 app = typer.Typer(no_args_is_help=True)
@@ -69,3 +70,12 @@ def batch_apply(run_id: str) -> None:
         console.print("全部分片校验通过，完整索引已经启用。")
     else:
         console.print("仍有分片未完成，当前 Alias 保持不变。")
+        
+@app.command("hybrid-build")
+def hybrid_build() -> None:
+    """复用已有 Embedding，建立同时支持两路检索的索引。"""
+    with console.status("正在建立 BM25 与向量索引…"):
+        manifest = build_hybrid_index(get_settings())
+    console.print(f"集合：{manifest['collection_name']}")
+    console.print(f"Chunk：{manifest['chunks']}")
+    console.print("BM25 与向量索引已经启用。")
