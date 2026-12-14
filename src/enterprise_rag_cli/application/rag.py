@@ -10,6 +10,7 @@ from enterprise_rag_cli.infrastructure.generation import (
     generate_answer,
     render_answer_prompt,
 )
+from enterprise_rag_cli.application.reranked_retrieval import retrieve_reranked_chunks
 
 # 回答问题
 def answer_question(
@@ -17,12 +18,17 @@ def answer_question(
     settings: Settings,
     top_k: int,
     retriever: Literal["dense", "hybrid"] | None = None,
+    use_rerank: bool = False,
 ) -> RagAnswer:
     question = question.strip()
     if not question:
         raise ValueError("问题不能为空")
     mode = settings.retrieval_mode if retriever is None else retriever
-    if mode == "hybrid":
+    if use_rerank and mode != "hybrid":
+        raise ValueError("本章重排需要使用 hybrid 检索")
+    if use_rerank:
+        evidence = retrieve_reranked_chunks(question, settings, top_k)
+    elif mode == "hybrid":
         evidence = retrieve_hybrid_chunks(question, settings, top_k)
     elif mode == "dense":
         evidence = retrieve_chunks(question, settings, top_k)

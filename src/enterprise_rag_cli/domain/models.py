@@ -60,6 +60,11 @@ class RetrievalResult(BaseModel):
     position: int = Field(ge=0)
     # 文本
     text: str = Field(min_length=1)
+
+    # 重排前排名
+    retrieval_rank: int | None = Field(default=None, ge=1)
+    # 重排分数
+    rerank_score: float | None = Field(default=None, ge=0, le=1)
     
 # 回答
 class RagAnswer(BaseModel):

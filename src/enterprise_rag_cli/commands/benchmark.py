@@ -48,17 +48,20 @@ def run(
     ),
     top_k: int = typer.Option(5, "--top-k", min=1, max=20),
     retriever: Retriever = typer.Option(Retriever.dense, "--retriever"),
+    use_rerank: bool = typer.Option(False, "--rerank", help="对混合检索结果重排"),
 ) -> None:
     """批量回答固定评测集中的问题。"""
     with console.status("正在运行评测问题并保存证据…"):
         manifest = run_benchmark(
             get_settings(), suite, output, top_k, retriever.value,
+            use_rerank=use_rerank,
         )
     console.print(f"问题数：{manifest['question_count']}")
     console.print(f"调用失败：{manifest['errors']}")
     console.print(f"结果目录：{output}")
     if manifest["errors"]:
         raise typer.Exit(code=1)
+
 
 
 @app.command("report")

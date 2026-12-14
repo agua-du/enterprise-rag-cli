@@ -78,6 +78,10 @@ class Settings(BaseSettings):
 
     # 回答方式
     retrieval_mode: Literal["dense", "hybrid"] = "hybrid"
+
+    # 重排
+    rerank_model: str = "qwen3-rerank"
+    rerank_candidates: int = Field(default=20, ge=1, le=20)
     
 
 

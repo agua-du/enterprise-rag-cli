@@ -121,18 +121,24 @@ def run_benchmark(
     output_dir: Path,
     top_k: int,
     retriever: Literal["dense", "hybrid"] = "dense",
+    use_rerank: bool = False,
 ) -> dict:
     if retriever not in {"dense", "hybrid"}:
         raise ValueError("retriever 只能是 dense 或 hybrid")
+    if use_rerank and retriever != "hybrid":
+        raise ValueError("重排评测需要使用 hybrid 检索")
     if not 1 <= top_k <= 20:
         raise ValueError("top_k 需要在 1 到 20 之间")
-    if settings.hnsw_ef_search < top_k:
-        raise ValueError("HNSW ef 不能小于 top_k")
+    if use_rerank and top_k > settings.rerank_candidates:
+        raise ValueError("最终 top_k 不能大于重排候选数量")
+    requested = settings.rerank_candidates if use_rerank else top_k
     if retriever == "hybrid":
-        if min(settings.hybrid_dense_candidates, settings.hybrid_lexical_candidates) < top_k:
-            raise ValueError("每路候选数量不能小于最终 top_k")
+        if requested > min(settings.hybrid_dense_candidates, settings.hybrid_lexical_candidates):
+            raise ValueError("所需片段数不能大于任一路的候选上限")
         if settings.hnsw_ef_search < settings.hybrid_dense_candidates:
             raise ValueError("HNSW ef 不能小于向量候选数量")
+    elif settings.hnsw_ef_search < top_k:
+        raise ValueError("HNSW ef 不能小于 top_k")
 
     # 获取过滤后的question.jsonl中问题
     suite = json.loads((suite_dir / "suite.json").read_text(encoding="utf-8"))
@@ -172,6 +178,11 @@ def run_benchmark(
             "lexical_candidates": settings.hybrid_lexical_candidates if retriever == "hybrid" else 0,
             "rrf_k": settings.rrf_k if retriever == "hybrid" else None,
         },
+        "rerank_config": {
+            "enabled": use_rerank,
+            "model": settings.rerank_model if use_rerank else None,
+            "candidates": settings.rerank_candidates if use_rerank else None,
+        },
         "index_config": {
             "embedding": index_record["embedding"],
             "lexical_analyzer": index_record.get("lexical_analyzer"),
@@ -198,6 +209,7 @@ def run_benchmark(
                 # 回答问题
                 result = answer_question(
                     question["question"], run_settings, top_k, retriever,
+                    use_rerank=use_rerank,
                 )
                 answer_row["answer"] = result.answer
                 # dict.fromkeys 按顺序去重
